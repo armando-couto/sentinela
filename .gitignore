@@ -1,0 +1,22 @@
+# --- Segredos ---------------------------------------------------------------
+# O .env tem o token do bot do Telegram e nunca deve ir para o repositório.
+# O .env.example é o modelo e continua versionado.
+.env
+.env.*
+!.env.example
+
+# --- Dados gerados em runtime -----------------------------------------------
+# Bind mounts do docker-compose: logs do Suricata (eve.json cresce muito),
+# banco do EveBox, regras baixadas e o estado do ntopng.
+dados/
+*.log
+
+# --- Python ------------------------------------------------------------------
+__pycache__/
+*.py[cod]
+
+# --- Editores e sistema operacional ------------------------------------------
+.idea/
+.vscode/
+.DS_Store
+*.swp
