@@ -58,17 +58,22 @@ responder ao ARP, então a varredura revela quase tudo que está na rede.
 
 1. Fale com o **@BotFather** → `/newbot` → guarde o **token**.
 2. `cp .env.example .env` e preencha o `TELEGRAM_BOT_TOKEN`.
-3. **Abra a conversa com o seu bot no Telegram e aperte START.** Esse passo é
-   obrigatório: o Telegram só cria mensagens para o bot depois que alguém fala
-   com ele. Sem isso o `getUpdates` devolve `{"ok":true,"result":[]}` para sempre.
-4. Rode o atalho, que descobre o chat id e grava no `.env`:
+3. Rode o atalho e, com ele esperando, mande uma mensagem para o seu bot:
 
 ```bash
 ./scripts/pegar-chat-id.sh
 ```
 
-Se você ainda não tiver falado com o bot, o script diz o `@usuario` exato dele
-para você procurar no Telegram.
+Ele mostra o link direto do seu bot, aguarda a mensagem chegar, grava o chat id
+no `.env` (com backup em `.env.bak`) e manda uma mensagem de teste para confirmar.
+
+> **Se o `getUpdates` devolve `{"ok":true,"result":[]}`:** é porque nenhuma
+> mensagem chegou ao bot. Duas pegadinhas comuns:
+> - **Apertar START uma vez, semanas atrás, não vale.** O Telegram descarta
+>   updates não lidos depois de 24 h, e o botão START só aparece na primeira vez.
+>   Mande uma mensagem de texto **agora**.
+> - **Procurar o bot pelo nome pode abrir o bot de outra pessoa.** Use o link
+>   direto `https://t.me/<usuario-do-seu-bot>`, que o script imprime para você.
 
 ### 2. Confira a rede
 
