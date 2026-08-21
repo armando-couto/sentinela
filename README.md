@@ -105,19 +105,24 @@ Painel: **http://localhost:8080**
 ### 5. Dê nome aos aparelhos
 
 Esse é o passo que faz o sistema valer a pena: aparelho sem nome no painel é
-aparelho que você não sabe o que é. Edite `dados/vigia/apelidos.json`:
+aparelho que você não sabe o que é.
+
+**Clique no nome direto no painel e digite.** Ele salva sozinho quando você sai
+do campo ou aperta Enter, e a borda pisca verde confirmando. Para tirar um nome,
+apague o texto e saia do campo.
+
+Os nomes ficam em `dados/vigia/apelidos.json`, que continua sendo um arquivo
+comum — dá para editar na mão se preferir:
 
 ```json
 {
   "b0:19:21:28:45:54": "Roteador Archer AX73",
-  "dc:91:bf:0d:5e:b9": "TV da sala",
   "e8:68:e7:5f:4d:ce": "iPhone do Armando"
 }
 ```
 
-O painel relê o arquivo a cada atualização, sem precisar reiniciar nada. Para
-descobrir de quem é um MAC, procure o fabricante pelos 3 primeiros bytes num site
-de consulta OUI, ou desligue o aparelho suspeito e veja qual sumiu do painel.
+Para descobrir de quem é um MAC, procure o fabricante pelos 3 primeiros bytes num
+site de consulta OUI, ou desligue o aparelho suspeito e veja qual sumiu do painel.
 
 ## Ajuste dos alertas
 

@@ -47,6 +47,11 @@ def esc(t):
     return str(t).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
 
 
+def esc_attr(t):
+    """Como esc(), mais as aspas — o texto vai dentro de um atributo HTML."""
+    return esc(t).replace('"', "&quot;")
+
+
 def enviar(texto):
     if not TOKEN or not CHAT_ID:
         print(f"[sem telegram] {texto}")
@@ -132,6 +137,28 @@ def salvar_estado(estado):
 def nome_de(mac, estado):
     apelidos = carregar_json(APELIDOS, {})
     return apelidos.get(mac) or estado["dispositivos"].get(mac, {}).get("apelido") or ""
+
+
+def salvar_apelido(mac, nome):
+    """Grava o apelido de um aparelho; nome vazio remove o apelido.
+
+    Escrito pelo painel. O arquivo continua sendo texto simples e editavel na
+    mao — o painel so evita ter que abrir JSON no terminal.
+    """
+    mac = normalizar_mac(str(mac))
+    if not mac:
+        return False
+    nome = " ".join(str(nome).split())[:60]
+    apelidos = carregar_json(APELIDOS, {})
+    if nome:
+        apelidos[mac] = nome
+    else:
+        apelidos.pop(mac, None)
+    tmp = APELIDOS + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(apelidos, f, indent=2, ensure_ascii=False, sort_keys=True)
+    os.replace(tmp, APELIDOS)  # troca atomica
+    return True
 
 
 # --------------------------------------------------------------------------- #
@@ -241,7 +268,7 @@ def verificar_coletor(scan, estado):
 # --------------------------------------------------------------------------- #
 PAGINA = """<!doctype html><html lang="pt-BR"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<meta http-equiv="refresh" content="30"><title>Sentinela</title><style>
+<title>Sentinela</title><style>
 :root{color-scheme:light dark}
 body{font-family:-apple-system,system-ui,sans-serif;margin:0;padding:2rem;
 background:#0f1115;color:#e6e8ee}
@@ -262,7 +289,13 @@ td{padding:.6rem .75rem;border-bottom:1px solid #1d212a}
 code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.85em}
 .tag{font-size:.7rem;padding:.15rem .45rem;border-radius:4px;
 background:#262b36;color:#8b93a7}
-.semnome{color:#fbbf24}
+input.nome{background:transparent;border:1px solid transparent;border-radius:6px;
+color:#e6e8ee;font:inherit;padding:.25rem .4rem;width:13rem;transition:border-color .15s}
+input.nome:hover{border-color:#262b36}
+input.nome:focus{border-color:#4a5568;background:#181b22;outline:none}
+input.nome::placeholder{color:#fbbf24}
+input.nome.salvo{border-color:#4ade80}
+input.nome.falhou{border-color:#f87171}
 .rodape{margin-top:2rem;color:#8b93a7;font-size:.8rem;line-height:1.6}
 </style></head><body>
 <h1>Sentinela</h1><div class="sub">Rede __REDE__.0/24 · última varredura __QUANDO__ UTC</div>
@@ -270,6 +303,37 @@ background:#262b36;color:#8b93a7}
 <table><thead><tr><th>Aparelho</th><th>IP</th><th>MAC</th>
 <th>Primeiro visto</th><th>Último visto</th></tr></thead><tbody>__LINHAS__</tbody></table>
 <div class="rodape">__RODAPE__</div>
+<script>
+(function () {
+  function salvar(inp) {
+    inp.classList.remove('salvo', 'falhou');
+    fetch('/apelido', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ mac: inp.dataset.mac, nome: inp.value })
+    })
+      .then(function (r) { return r.json(); })
+      .then(function (d) { marcar(inp, d.ok ? 'salvo' : 'falhou'); })
+      .catch(function () { marcar(inp, 'falhou'); });
+  }
+  function marcar(inp, classe) {
+    inp.classList.add(classe);
+    setTimeout(function () { inp.classList.remove(classe); }, 1500);
+  }
+  document.addEventListener('change', function (e) {
+    if (e.target.classList.contains('nome')) salvar(e.target);
+  });
+  document.addEventListener('keydown', function (e) {
+    if (e.key === 'Enter' && e.target.classList.contains('nome')) e.target.blur();
+  });
+  // Recarrega sozinho, mas nunca enquanto voce esta digitando um nome.
+  setInterval(function () {
+    var a = document.activeElement;
+    if (a && a.classList && a.classList.contains('nome')) return;
+    location.reload();
+  }, 30000);
+})();
+</script>
 </body></html>"""
 
 
@@ -345,8 +409,9 @@ def render():
     for mac, r in registros:
         nome = apelidos.get(mac) or r.get("apelido") or ""
         rotulo = (
-            esc(nome) if nome
-            else '<span class="semnome">sem nome</span>'
+            f'<input class="nome" data-mac="{esc_attr(mac)}" '
+            f'value="{esc_attr(nome)}" placeholder="sem nome" '
+            f'maxlength="60" spellcheck="false">'
         )
         tags = []
         if mac in ativos:
@@ -362,8 +427,9 @@ def render():
         )
 
     rodape = (
-        "Para nomear um aparelho, edite <code>dados/vigia/apelidos.json</code> "
-        'no formato <code>{"aa:bb:cc:dd:ee:ff": "iPhone do Armando"}</code>. '
+        "Clique no nome de um aparelho para renomeá-lo: salva sozinho ao sair "
+        "do campo ou apertar Enter, e a borda pisca verde confirmando. Deixe em "
+        "branco para voltar a “sem nome”. "
         "Aparelhos com <b>MAC privado</b> usam endereço aleatório do iOS/Android — "
         "eles podem reaparecer como novos se o aparelho rotacionar o endereço."
     )
@@ -381,6 +447,29 @@ class Painel(http.server.BaseHTTPRequestHandler):
         corpo = render().encode()
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(corpo)))
+        self.end_headers()
+        self.wfile.write(corpo)
+
+    def do_POST(self):
+        if self.path != "/apelido":
+            self.send_error(404)
+            return
+        try:
+            tam = int(self.headers.get("Content-Length") or 0)
+        except ValueError:
+            tam = 0
+        if not 0 < tam <= 4096:
+            self.send_error(400)
+            return
+        try:
+            dados = json.loads(self.rfile.read(tam))
+            ok = salvar_apelido(dados.get("mac", ""), dados.get("nome", ""))
+        except (ValueError, OSError, AttributeError):
+            ok = False
+        corpo = json.dumps({"ok": ok}).encode()
+        self.send_response(200 if ok else 400)
+        self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(corpo)))
         self.end_headers()
         self.wfile.write(corpo)
