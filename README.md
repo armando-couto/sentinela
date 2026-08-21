@@ -1,129 +1,192 @@
-# Sentinela — monitoramento e alerta de intrusão para rede doméstica
+# Sentinela — vigia de rede WiFi para macOS
 
-Stack em Docker que vigia a rede e avisa no Telegram quando algo estranho acontece:
+Avisa no Telegram quando **um aparelho desconhecido entra na sua rede** e quando
+**a rede fica congestionada**, com um painel web do inventário de aparelhos.
 
-| Serviço | O que faz | Acesso |
-|---|---|---|
-| **Suricata** | IDS: detecta força bruta, port scan, exploits, malware se comunicando | grava alertas em `dados/suricata/logs/eve.json` |
-| **EveBox** | Painel web dos alertas do Suricata | `http://IP-DO-SERVIDOR:5636` |
-| **ntopng** | Tráfego em tempo real por dispositivo — mostra quem está sobrecarregando a rede | `http://IP-DO-SERVIDOR:3000` |
-| **alerta-telegram** | Lê o `eve.json` e envia os alertas relevantes para o seu Telegram | — |
+![modo](https://img.shields.io/badge/modo-Mac%20%2B%20WiFi-blue)
 
-Feito para rodar **num servidor/mini-PC Linux** ligado à rede que você quer vigiar.
-Docker no macOS/Windows roda dentro de VM e não enxerga o tráfego da rede local.
+## Por que não é um IDS tradicional
+
+A primeira versão deste projeto usava Suricata + ntopng farejando pacotes. **Isso
+não funciona num Mac por WiFi**, por dois motivos independentes que foram
+verificados nesta máquina:
+
+1. **Docker no Mac não enxerga a sua rede.** O Docker Desktop roda os containers
+   dentro de uma VM Linux com NAT. Um container com `network_mode: host` vê a
+   interface da VM (`eth0`, 192.168.65.x), não o WiFi do Mac (`en0`, 192.168.1.x).
+   O Suricata farejaria o tráfego dos próprios containers.
+2. **WiFi não é como cabo.** Em modo normal a placa só recebe o que é endereçado
+   a ela. Ver o tráfego dos outros exigiria *monitor mode*, que desconecta o Mac
+   da rede enquanto roda, entrega pacotes cifrados (WPA2/WPA3) e escuta um canal
+   por vez. O utilitário `airport` que fazia isso foi removido do macOS.
+
+Então o Sentinela troca monitoramento **passivo** (farejar pacotes) por
+monitoramento **ativo** (varrer a rede). O que muda na prática:
+
+| Detecta | Não detecta |
+|---|---|
+| Aparelho novo/desconhecido na rede | Exploit ou malware dentro do pacote |
+| Rede congestionada (WiFi e link da operadora) | Consumo de banda por aparelho |
+| Coletor parado / Mac fora da rede | Ataque contra outro aparelho da rede |
+
+Para IDS de verdade, veja [a seção do Raspberry Pi](#quando-quiser-ids-de-verdade).
+
+## Como funciona
+
+```
+   macOS (nativo, launchd, a cada 2 min)          Docker
+   ┌──────────────────────────────┐        ┌──────────────────────┐
+   │ coletor/scan.sh              │        │ vigia                │
+   │  · mede latência (antes!)    │ ─────► │  · compara com o     │
+   │  · varre 192.168.1.0/24      │  TSV   │    inventário        │
+   │  · lê a tabela ARP           │        │  · alerta no Telegram│
+   └──────────────────────────────┘        │  · painel :8080      │
+                                            └──────────────────────┘
+```
+
+O coletor **precisa** ser nativo — é a única parte que enxerga o WiFi. Ele é
+propositalmente pequeno (uns 40 linhas de bash) para ser fácil de auditar, já que
+roda fora do container.
+
+**Por que varrer em vez de só ler o ARP:** a tabela ARP passiva do Mac tinha 13
+aparelhos; depois da varredura, 40. Aparelhos que ignoram ping ainda precisam
+responder ao ARP, então a varredura revela quase tudo que está na rede.
 
 ## Instalação
 
-### 1. Copie o projeto para o servidor
+### 1. Bot do Telegram
+
+1. Fale com o **@BotFather** → `/newbot` → guarde o **token**.
+2. `cp .env.example .env` e preencha o `TELEGRAM_BOT_TOKEN`.
+3. **Abra a conversa com o seu bot no Telegram e aperte START.** Esse passo é
+   obrigatório: o Telegram só cria mensagens para o bot depois que alguém fala
+   com ele. Sem isso o `getUpdates` devolve `{"ok":true,"result":[]}` para sempre.
+4. Rode o atalho, que descobre o chat id e grava no `.env`:
 
 ```bash
-scp -r sentinela usuario@IP-DO-SERVIDOR:~/
+./scripts/pegar-chat-id.sh
 ```
 
-### 2. Descubra a interface de rede do servidor
+Se você ainda não tiver falado com o bot, o script diz o `@usuario` exato dele
+para você procurar no Telegram.
 
-No servidor:
+### 2. Confira a rede
+
+O `REDE=192.168.1` no `.env` já está certo para esta rede. Se mudar de rede,
+descubra a faixa com `route get 1.1.1.1`.
+
+### 3. Instale o coletor nativo
 
 ```bash
-ip route get 1.1.1.1
+./coletor/instalar.sh 192.168.1
 ```
 
-O nome depois de `dev` é a interface (ex.: `eth0`, `enp3s0`, `wlan0`).
+Isso cria um agente do launchd que roda a varredura a cada 2 minutos, inclusive
+depois de reiniciar o Mac. O script espera a primeira varredura e mostra quantos
+aparelhos achou.
 
-### 3. Crie o bot do Telegram
-
-1. No Telegram, fale com o **@BotFather** → `/newbot` → guarde o **token**.
-2. Envie qualquer mensagem para o seu bot novo.
-3. Abra `https://api.telegram.org/bot<SEU_TOKEN>/getUpdates` no navegador e copie o
-   `"chat":{"id":...}` — esse número é o **chat id**.
-
-### 4. Configure e suba
-
-No servidor, dentro da pasta do projeto:
-
-```bash
-cp .env.example .env
-```
-
-Edite o `.env` com a interface, o token e o chat id. Depois:
+### 4. Suba o vigia
 
 ```bash
 docker compose up -d --build
 ```
 
-Você deve receber no Telegram: *"✅ Sentinela iniciado"*.
+Você recebe no Telegram o **inventário inicial** — todos os aparelhos que já
+estão na rede entram como conhecidos, senão você tomaria dezenas de alertas de
+aparelhos que são seus. Dali em diante, só o que for **novo** gera alerta.
 
-### 5. Baixe as regras de detecção (primeira vez)
+Painel: **http://localhost:8080**
 
-A imagem do Suricata não vem com as regras mais recentes. Rode:
+### 5. Dê nome aos aparelhos
 
-```bash
-./scripts/atualizar-regras.sh
-```
+Esse é o passo que faz o sistema valer a pena: aparelho sem nome no painel é
+aparelho que você não sabe o que é. Edite `dados/vigia/apelidos.json`:
 
-Repita semanalmente — ou deixe no cron do servidor (`crontab -e`):
-
-```
-0 4 * * 1 cd $HOME/sentinela && ./scripts/atualizar-regras.sh >> dados/atualizacao.log 2>&1
-```
-
-## Testando se está funcionando
-
-No próprio servidor, dispare um alerta de teste inofensivo:
-
-```bash
-curl http://testmynids.org/uid/index.html
-```
-
-Em alguns segundos deve chegar no Telegram o alerta
-**"GPL ATTACK_RESPONSE id check returned root"** — e ele também aparece no EveBox.
-
-No ntopng, o primeiro login é `admin` / `admin` (ele obriga a trocar a senha).
-
-## O que ele enxerga (importante)
-
-Numa rede com switch comum, cada máquina só vê o próprio tráfego. Sem espelhamento
-no roteador, o Sentinela detecta:
-
-- qualquer ataque **contra o servidor** (força bruta SSH, varreduras, exploits);
-- varreduras de rede que tocam o servidor (a maioria dos scans varre a rede toda);
-- tráfego broadcast/multicast e descoberta de dispositivos;
-- todo o tráfego de serviços que rodam no servidor (inclusive expostos à internet).
-
-Para enxergar **100 % da rede** (cada celular, TV, etc.), o próximo passo é:
-
-1. **Port mirroring**: se o seu roteador/switch suportar, espelhe a porta WAN/LAN
-   para a porta onde o servidor está ligado — Suricata e ntopng passam a ver tudo
-   sem mudar nada na stack.
-2. **Gateway inteligente**: trocar o roteador da operadora por um com
-   OpenWrt/OPNsense e espelhar (ou rodar o IDS) direto no gateway.
-
-## Segurança da própria stack
-
-- O EveBox está **sem autenticação** e o ntopng com senha simples: são painéis para
-  uso dentro da rede local. **Não abra as portas 5636 e 3000 para a internet**
-  (não faça port-forward delas no roteador).
-- Se você expõe serviços à internet (SSH, web), um bom complemento é o
-  **CrowdSec**, que além de detectar força bruta **bloqueia** o IP atacante.
-
-## Manutenção
-
-O `eve.json` cresce sem limite. Crie `/etc/logrotate.d/sentinela` no servidor:
-
-```
-/home/SEU_USUARIO/sentinela/dados/suricata/logs/eve.json {
-    weekly
-    rotate 3
-    copytruncate
-    compress
-    missingok
+```json
+{
+  "b0:19:21:28:45:54": "Roteador Archer AX73",
+  "dc:91:bf:0d:5e:b9": "TV da sala",
+  "e8:68:e7:5f:4d:ce": "iPhone do Armando"
 }
 ```
 
-(EveBox e o alertador já lidam com o truncamento do arquivo.)
+O painel relê o arquivo a cada atualização, sem precisar reiniciar nada. Para
+descobrir de quem é um MAC, procure o fabricante pelos 3 primeiros bytes num site
+de consulta OUI, ou desligue o aparelho suspeito e veja qual sumiu do painel.
 
-## Ajustes do alerta no Telegram (no `.env`)
+## Ajuste dos alertas
 
-- `SEVERIDADE_MAXIMA`: `1` só o crítico, `2` (padrão) crítico + médio, `3` tudo.
-- `JANELA_DEDUP_SEG`: o mesmo alerta do mesmo IP não repete dentro dessa janela.
-- `MAX_MSG_POR_MIN`: acima disso os alertas viram um resumo agrupado.
+Os limites no `.env` são comparados contra a latência **mínima**, não a média. Foi
+uma decisão medida: nesta rede em repouso, o mínimo do gateway ficou estável entre
+2,9 e 4,1 ms enquanto a média pulou de 5 a 19 ms por causa de power-save do WiFi.
+Alertar pela média daria alarme falso o tempo todo.
+
+| Variável | Padrão | Piso medido nesta rede |
+|---|---|---|
+| `LATENCIA_GATEWAY_MS` | 50 | ~3 ms |
+| `LATENCIA_INTERNET_MS` | 200 | ~58 ms |
+| `LEITURAS_PARA_ALERTAR` | 3 | ≈ 6 min de rede ruim de verdade |
+
+> **Atenção:** o `.env` que já está nesta máquina tem os valores antigos
+> (`80` e `250`), copiados antes da calibração. Eles funcionam, só são menos
+> sensíveis. Para usar os calibrados:
+> ```bash
+> sed -i '' -e 's/^LATENCIA_GATEWAY_MS=.*/LATENCIA_GATEWAY_MS=50/' -e 's/^LATENCIA_INTERNET_MS=.*/LATENCIA_INTERNET_MS=200/' .env && docker compose up -d
+> ```
+
+## Verificando que está funcionando
+
+Simule um aparelho desconhecido injetando um MAC falso na varredura:
+
+```bash
+sed "s/^timestamp\t.*/timestamp\t$(date -u +%Y-%m-%dT%H:%M:%SZ)/" dados/rede/scan.tsv > /tmp/s.tsv && printf 'arp\t192.168.1.66\t00:11:22:33:44:55\n' >> /tmp/s.tsv && cp /tmp/s.tsv dados/rede/scan.tsv
+```
+
+Em até 30 segundos chega o alerta **"Aparelho novo na sua rede"**. Para desfazer,
+apague o MAC falso de `dados/vigia/conhecidos.json` e espere a próxima varredura.
+
+Estado do coletor:
+
+```bash
+launchctl list | grep sentinela
+```
+
+## Limitações que você deve saber
+
+- **MacBook dorme.** Com o Mac suspenso ou fora de casa, o coletor para e você
+  recebe um alerta de "coletor parado" após 10 minutos. É um vigia de quando você
+  está em casa, não um sensor 24/7.
+- **MAC privado.** iPhones e Androids usam endereço aleatório por rede. Eles são
+  estáveis enquanto o aparelho não rotacionar, mas quando rotacionam aparecem como
+  aparelho novo. O painel marca esses casos com a etiqueta *MAC privado*.
+- **A varredura é ativa.** O Sentinela pinga a faixa inteira a cada 2 minutos.
+  É tráfego pequeno, mas aparece em qualquer IDS que exista na rede.
+
+## Quando quiser IDS de verdade
+
+Um Raspberry Pi (ou mini-PC) **ligado por cabo** no Archer AX73 roda a stack
+completa, que já está pronta em `docker-compose.pi.yml`: Suricata (detecção de
+força bruta, exploits, malware), EveBox (painel de alertas) e ntopng (banda por
+aparelho).
+
+```bash
+docker compose -f docker-compose.pi.yml up -d --build
+./scripts/atualizar-regras.sh
+```
+
+Detalhe importante: o Archer AX73 **não tem espelhamento de porta** na firmware
+TP-Link. Mesmo por cabo, o Pi veria o tráfego dele mesmo e o broadcast, não o
+tráfego dos outros aparelhos. Para cobertura total seria preciso trocar o roteador
+por um com OpenWrt/OPNsense, ou colocar o Pi entre o modem e o roteador.
+
+Por isso o vigia ativo continua útil mesmo depois: ele responde "quem está na
+minha rede", que é a pergunta que o IDS não responde sozinho.
+
+## Desinstalar
+
+```bash
+docker compose down
+./coletor/desinstalar.sh
+```
+
+Os dados em `dados/` não são apagados.

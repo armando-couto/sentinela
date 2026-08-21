@@ -1,0 +1,396 @@
+#!/usr/bin/env python3
+"""Sentinela — vigia da rede.
+
+Lê as varreduras produzidas pelo coletor nativo do macOS e alerta no Telegram
+quando um aparelho desconhecido entra na rede ou quando a rede fica congestionada.
+Também serve um painel web simples com o inventário.
+"""
+
+import http.server
+import json
+import os
+import socketserver
+import sys
+import threading
+import time
+import urllib.parse
+import urllib.request
+from datetime import datetime, timedelta, timezone
+
+SCAN = os.environ.get("SCAN_ARQUIVO", "/dados/scan.tsv")
+ESTADO_DIR = os.environ.get("ESTADO_DIR", "/estado")
+CONHECIDOS = os.path.join(ESTADO_DIR, "conhecidos.json")
+APELIDOS = os.path.join(ESTADO_DIR, "apelidos.json")
+
+TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
+CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
+REDE = os.environ.get("REDE", "192.168.1")
+LIMITE_GATEWAY = float(os.environ.get("LATENCIA_GATEWAY_MS", "50"))
+LIMITE_INTERNET = float(os.environ.get("LATENCIA_INTERNET_MS", "200"))
+METRICAS = ("gateway_ms", "gateway_avg_ms", "internet_ms", "internet_avg_ms")
+LEITURAS_PARA_ALERTAR = int(os.environ.get("LEITURAS_PARA_ALERTAR", "3"))
+INTERVALO = int(os.environ.get("INTERVALO_SEG", "30"))
+PORTA_PAINEL = int(os.environ.get("PORTA_PAINEL", "8080"))
+
+API = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
+_ultimo = {"scan": None, "alertas": []}
+
+
+# --------------------------------------------------------------------------- #
+# Utilidades
+# --------------------------------------------------------------------------- #
+def agora():
+    return datetime.now(timezone.utc)
+
+
+def esc(t):
+    return str(t).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def enviar(texto):
+    if not TOKEN or not CHAT_ID:
+        print(f"[sem telegram] {texto}")
+        return False
+    dados = urllib.parse.urlencode(
+        {"chat_id": CHAT_ID, "text": texto, "parse_mode": "HTML"}
+    ).encode()
+    try:
+        urllib.request.urlopen(urllib.request.Request(API, data=dados), timeout=15)
+        return True
+    except Exception as e:
+        print(f"erro ao enviar para o Telegram: {e}", file=sys.stderr)
+        return False
+
+
+def normalizar_mac(mac):
+    """O macOS imprime a tabela ARP sem o zero à esquerda (d:5e vira 0d:5e)."""
+    partes = mac.lower().split(":")
+    if len(partes) != 6:
+        return None
+    try:
+        return ":".join(f"{int(p, 16):02x}" for p in partes)
+    except ValueError:
+        return None
+
+
+def mac_privado(mac):
+    """Bit 'localmente administrado': iPhone/Android com endereço WiFi privado."""
+    return bool(int(mac.split(":")[0], 16) & 0x02)
+
+
+def mac_multicast(mac):
+    return bool(int(mac.split(":")[0], 16) & 0x01)
+
+
+# --------------------------------------------------------------------------- #
+# Leitura da varredura e do estado
+# --------------------------------------------------------------------------- #
+def ler_scan():
+    try:
+        with open(SCAN) as f:
+            linhas = f.read().splitlines()
+    except FileNotFoundError:
+        return None
+
+    scan = {"dispositivos": {}}
+    scan.update({m: None for m in METRICAS})
+    for linha in linhas:
+        campos = linha.split("\t")
+        chave = campos[0]
+        if chave == "timestamp" and len(campos) > 1:
+            scan["timestamp"] = campos[1]
+        elif chave in METRICAS and len(campos) > 1:
+            try:
+                scan[chave] = float(campos[1])
+            except ValueError:
+                scan[chave] = None  # host não respondeu ao ping
+        elif chave == "arp" and len(campos) > 2:
+            ip, mac = campos[1], normalizar_mac(campos[2])
+            if not mac or not ip.startswith(REDE + "."):
+                continue
+            if mac_multicast(mac):  # descarta broadcast e multicast
+                continue
+            scan["dispositivos"][mac] = ip
+    return scan if "timestamp" in scan else None
+
+
+def carregar_json(caminho, padrao):
+    try:
+        with open(caminho) as f:
+            return json.load(f)
+    except (FileNotFoundError, ValueError):
+        return padrao
+
+
+def salvar_estado(estado):
+    tmp = CONHECIDOS + ".tmp"
+    with open(tmp, "w") as f:
+        json.dump(estado, f, indent=2, ensure_ascii=False)
+    os.replace(tmp, CONHECIDOS)
+
+
+def nome_de(mac, estado):
+    apelidos = carregar_json(APELIDOS, {})
+    return apelidos.get(mac) or estado["dispositivos"].get(mac, {}).get("apelido") or ""
+
+
+# --------------------------------------------------------------------------- #
+# Lógica de alerta
+# --------------------------------------------------------------------------- #
+def processar(scan, estado):
+    alertas = []
+    visto_em = scan["timestamp"]
+    conhecidos = estado["dispositivos"]
+    novos = []
+
+    for mac, ip in scan["dispositivos"].items():
+        registro = conhecidos.get(mac)
+        if registro is None:
+            conhecidos[mac] = {
+                "primeiro_visto": visto_em,
+                "ultimo_visto": visto_em,
+                "ip": ip,
+                "privado": mac_privado(mac),
+                "apelido": "",
+            }
+            novos.append(mac)
+        else:
+            registro["ultimo_visto"] = visto_em
+            registro["ip"] = ip
+
+    if not estado.get("inicializado"):
+        # Primeira execução: tudo que já está na rede vira a linha de base, senão
+        # o usuário receberia uma dúzia de alertas de aparelhos que são dele.
+        estado["inicializado"] = True
+        alertas.append(
+            f"📋 <b>Inventário inicial</b>\n{len(novos)} aparelhos já na rede foram "
+            "registrados como conhecidos.\nDê nomes a eles no painel para que "
+            "qualquer aparelho novo fique óbvio."
+        )
+    else:
+        for mac in novos:
+            privado = " (endereço WiFi privado)" if mac_privado(mac) else ""
+            alertas.append(
+                "🔔 <b>Aparelho novo na sua rede</b>\n"
+                f"MAC: <code>{esc(mac)}</code>{esc(privado)}\n"
+                f"IP: <code>{esc(scan['dispositivos'][mac])}</code>\n"
+                f"Visto em: {esc(visto_em[:19].replace('T', ' '))} UTC\n"
+                "Se não for seu, troque a senha do WiFi."
+            )
+
+    alertas += avaliar_congestionamento(scan, estado)
+    return alertas
+
+
+def avaliar_congestionamento(scan, estado):
+    """Só alerta depois de N leituras ruins seguidas, para ignorar picos isolados."""
+    alertas = []
+    for chave, limite, rotulo in (
+        ("gateway_ms", LIMITE_GATEWAY, "WiFi/rede local"),
+        ("internet_ms", LIMITE_INTERNET, "link da internet"),
+    ):
+        valor = scan.get(chave)
+        contador = estado["congestao"].get(chave, 0)
+        se_alertou = estado["congestao"].get(chave + "_alertado", False)
+
+        if valor is not None and valor > limite:
+            contador += 1
+            if contador >= LEITURAS_PARA_ALERTAR and not se_alertou:
+                alertas.append(
+                    f"⚠️ <b>Rede congestionada</b> ({esc(rotulo)})\n"
+                    f"Latência mínima em {valor:.0f} ms, acima do limite de "
+                    f"{limite:.0f} ms, há {contador} leituras seguidas.\n"
+                    f"{len(scan['dispositivos'])} aparelhos ativos agora. "
+                    "Veja o painel para saber quem está na rede."
+                )
+                se_alertou = True
+        else:
+            if se_alertou:
+                alertas.append(f"✅ Latência do {esc(rotulo)} voltou ao normal.")
+            contador = 0
+            se_alertou = False
+
+        estado["congestao"][chave] = contador
+        estado["congestao"][chave + "_alertado"] = se_alertou
+    return alertas
+
+
+def verificar_coletor(scan, estado):
+    """O coletor roda no macOS e pode parar (Mac dormindo, launchd removido)."""
+    parado = estado.get("coletor_parado", False)
+    try:
+        visto = datetime.fromisoformat(scan["timestamp"].replace("Z", "+00:00"))
+    except (ValueError, KeyError):
+        return []
+    atrasado = agora() - visto > timedelta(minutes=10)
+    if atrasado and not parado:
+        estado["coletor_parado"] = True
+        return [
+            "🛑 <b>Coletor parado</b>\nA última varredura foi às "
+            f"{esc(scan['timestamp'][:19].replace('T', ' '))} UTC. "
+            "O Mac pode estar dormindo ou fora da rede."
+        ]
+    if not atrasado and parado:
+        estado["coletor_parado"] = False
+        return ["✅ Coletor voltou a funcionar."]
+    return []
+
+
+# --------------------------------------------------------------------------- #
+# Painel web
+# --------------------------------------------------------------------------- #
+PAGINA = """<!doctype html><html lang="pt-BR"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="refresh" content="30"><title>Sentinela</title><style>
+:root{color-scheme:light dark}
+body{font-family:-apple-system,system-ui,sans-serif;margin:0;padding:2rem;
+background:#0f1115;color:#e6e8ee}
+h1{font-size:1.4rem;margin:0 0 .25rem}
+.sub{color:#8b93a7;font-size:.85rem;margin-bottom:1.5rem}
+.cards{display:flex;gap:1rem;flex-wrap:wrap;margin-bottom:1.5rem}
+.card{background:#181b22;border:1px solid #262b36;border-radius:10px;
+padding:1rem 1.25rem;min-width:150px}
+.card .v{font-size:1.6rem;font-weight:600}
+.card .l{color:#8b93a7;font-size:.75rem;text-transform:uppercase;letter-spacing:.05em}
+.card .s{color:#8b93a7;font-size:.7rem;margin-top:.15rem}
+.ok{color:#4ade80}.alto{color:#fbbf24}.ruim{color:#f87171}
+table{width:100%;border-collapse:collapse;font-size:.9rem}
+th{text-align:left;color:#8b93a7;font-weight:500;font-size:.75rem;
+text-transform:uppercase;letter-spacing:.05em;padding:.5rem .75rem;
+border-bottom:1px solid #262b36}
+td{padding:.6rem .75rem;border-bottom:1px solid #1d212a}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.85em}
+.tag{font-size:.7rem;padding:.15rem .45rem;border-radius:4px;
+background:#262b36;color:#8b93a7}
+.semnome{color:#fbbf24}
+.rodape{margin-top:2rem;color:#8b93a7;font-size:.8rem;line-height:1.6}
+</style></head><body>
+<h1>Sentinela</h1><div class="sub">Rede __REDE__.0/24 · última varredura __QUANDO__ UTC</div>
+<div class="cards">__CARDS__</div>
+<table><thead><tr><th>Aparelho</th><th>IP</th><th>MAC</th>
+<th>Primeiro visto</th><th>Último visto</th></tr></thead><tbody>__LINHAS__</tbody></table>
+<div class="rodape">__RODAPE__</div>
+</body></html>"""
+
+
+def render():
+    scan = _ultimo["scan"]
+    if not scan:
+        return "<html><body style='font-family:sans-serif;padding:2rem'>"\
+               "Aguardando a primeira varredura do coletor…</body></html>"
+
+    estado = carregar_json(CONHECIDOS, {"dispositivos": {}})
+    apelidos = carregar_json(APELIDOS, {})
+    ativos = scan["dispositivos"]
+
+    def card(rotulo, valor, media, limite):
+        """O número grande é o mínimo, que é a métrica estável; a média fica de
+        apoio porque no WiFi ela oscila mesmo com a rede parada."""
+        if valor is None:
+            return (f'<div class="card"><div class="l">{rotulo}</div>'
+                    f'<div class="v ruim">—</div>'
+                    f'<div class="s">sem resposta</div></div>')
+        classe = "ok" if valor <= limite else ("alto" if valor <= limite * 2 else "ruim")
+        apoio = f"média {media:.0f} ms" if media is not None else "&nbsp;"
+        return (f'<div class="card"><div class="l">{rotulo}</div>'
+                f'<div class="v {classe}">{valor:.0f}'
+                f'<span style="font-size:.9rem"> ms</span></div>'
+                f'<div class="s">{apoio}</div></div>')
+
+    cards = "".join([
+        f'<div class="card"><div class="l">Aparelhos ativos</div>'
+        f'<div class="v">{len(ativos)}</div>'
+        f'<div class="s">na rede agora</div></div>',
+        card("Gateway (mín.)", scan.get("gateway_ms"),
+             scan.get("gateway_avg_ms"), LIMITE_GATEWAY),
+        card("Internet (mín.)", scan.get("internet_ms"),
+             scan.get("internet_avg_ms"), LIMITE_INTERNET),
+        f'<div class="card"><div class="l">Já conhecidos</div>'
+        f'<div class="v">{len(estado["dispositivos"])}</div></div>',
+    ])
+
+    linhas = []
+    registros = sorted(
+        estado["dispositivos"].items(),
+        key=lambda kv: (kv[0] not in ativos, kv[1].get("ultimo_visto", "")),
+    )
+    for mac, r in registros:
+        nome = apelidos.get(mac) or r.get("apelido") or ""
+        rotulo = (
+            esc(nome) if nome
+            else '<span class="semnome">sem nome</span>'
+        )
+        tags = []
+        if mac in ativos:
+            tags.append('<span class="tag" style="color:#4ade80">ativo</span>')
+        if r.get("privado"):
+            tags.append('<span class="tag">MAC privado</span>')
+        linhas.append(
+            f"<tr><td>{rotulo} {' '.join(tags)}</td>"
+            f"<td><code>{esc(ativos.get(mac, r.get('ip', '—')))}</code></td>"
+            f"<td><code>{esc(mac)}</code></td>"
+            f"<td>{esc(r.get('primeiro_visto', '')[:16].replace('T', ' '))}</td>"
+            f"<td>{esc(r.get('ultimo_visto', '')[:16].replace('T', ' '))}</td></tr>"
+        )
+
+    rodape = (
+        "Para nomear um aparelho, edite <code>dados/vigia/apelidos.json</code> "
+        'no formato <code>{"aa:bb:cc:dd:ee:ff": "iPhone do Armando"}</code>. '
+        "Aparelhos com <b>MAC privado</b> usam endereço aleatório do iOS/Android — "
+        "eles podem reaparecer como novos se o aparelho rotacionar o endereço."
+    )
+
+    return (PAGINA
+            .replace("__REDE__", esc(REDE))
+            .replace("__QUANDO__", esc(scan["timestamp"][:19].replace("T", " ")))
+            .replace("__CARDS__", cards)
+            .replace("__LINHAS__", "".join(linhas))
+            .replace("__RODAPE__", rodape))
+
+
+class Painel(http.server.BaseHTTPRequestHandler):
+    def do_GET(self):
+        corpo = render().encode()
+        self.send_response(200)
+        self.send_header("Content-Type", "text/html; charset=utf-8")
+        self.send_header("Content-Length", str(len(corpo)))
+        self.end_headers()
+        self.wfile.write(corpo)
+
+    def log_message(self, *args):
+        pass  # não poluir o log do container com cada refresh do painel
+
+
+def servir_painel():
+    socketserver.TCPServer.allow_reuse_address = True
+    with socketserver.TCPServer(("0.0.0.0", PORTA_PAINEL), Painel) as httpd:
+        httpd.serve_forever()
+
+
+# --------------------------------------------------------------------------- #
+def main():
+    os.makedirs(ESTADO_DIR, exist_ok=True)
+    threading.Thread(target=servir_painel, daemon=True).start()
+    print(f"painel em http://localhost:{PORTA_PAINEL}")
+
+    estado = carregar_json(
+        CONHECIDOS, {"inicializado": False, "dispositivos": {}, "congestao": {}}
+    )
+    estado.setdefault("congestao", {})
+    estado.setdefault("dispositivos", {})
+    ultimo_timestamp = None
+
+    while True:
+        scan = ler_scan()
+        if scan:
+            _ultimo["scan"] = scan
+            if scan["timestamp"] != ultimo_timestamp:
+                ultimo_timestamp = scan["timestamp"]
+                for alerta in processar(scan, estado) + verificar_coletor(scan, estado):
+                    enviar(alerta)
+                salvar_estado(estado)
+        time.sleep(INTERVALO)
+
+
+if __name__ == "__main__":
+    main()

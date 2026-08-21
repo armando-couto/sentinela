@@ -1,0 +1,60 @@
+﻿# Stack completa de IDS — para um Linux LIGADO POR CABO no roteador.
+# NÃO funciona no macOS: o Docker Desktop roda os containers numa VM com NAT e
+# o network_mode host aponta para a VM, não para o macOS, então o Suricata
+# farejaria a rede interna do Docker em vez do seu WiFi.
+#
+# Uso:  docker compose -f docker-compose.pi.yml up -d --build
+
+name: sentinela-ids
+
+services:
+  # IDS: inspeciona o tráfego da interface e grava alertas em eve.json
+  suricata:
+    image: jasonish/suricata:latest
+    network_mode: host
+    cap_add:
+      - NET_ADMIN
+      - NET_RAW
+      - SYS_NICE
+    command: -i ${IFACE:-eth0}
+    volumes:
+      - ./dados/suricata/logs:/var/log/suricata
+      - ./dados/suricata/lib:/var/lib/suricata
+    restart: unless-stopped
+
+  # Painel web dos alertas do Suricata (porta 5636)
+  evebox:
+    image: jasonish/evebox:latest
+    command: evebox server --no-auth --no-tls --sqlite --host 0.0.0.0 -D /data /var/log/suricata/eve.json
+    ports:
+      - "5636:5636"
+    volumes:
+      - ./dados/suricata/logs:/var/log/suricata:ro
+      - ./dados/evebox:/data
+    depends_on:
+      - suricata
+    restart: unless-stopped
+
+  # Monitor de tráfego por dispositivo (porta 3000); o Redis já vem dentro da imagem
+  ntopng:
+    image: ntop/ntopng:stable
+    network_mode: host
+    command: -i ${IFACE:-eth0} -w 3000 --community
+    volumes:
+      - ./dados/ntopng:/var/lib/ntopng
+    restart: unless-stopped
+
+  # Lê o eve.json e envia os alertas relevantes para o Telegram
+  alerta-telegram:
+    build: ./alerter
+    environment:
+      TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
+      TELEGRAM_CHAT_ID: ${TELEGRAM_CHAT_ID:-}
+      SEVERIDADE_MAXIMA: ${SEVERIDADE_MAXIMA:-2}
+      JANELA_DEDUP_SEG: ${JANELA_DEDUP_SEG:-900}
+      MAX_MSG_POR_MIN: ${MAX_MSG_POR_MIN:-10}
+    volumes:
+      - ./dados/suricata/logs:/var/log/suricata:ro
+    depends_on:
+      - suricata
+    restart: unless-stopped
