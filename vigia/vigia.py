@@ -16,6 +16,7 @@ import time
 import urllib.parse
 import urllib.request
 from datetime import datetime, timedelta, timezone
+from zoneinfo import ZoneInfo
 
 SCAN = os.environ.get("SCAN_ARQUIVO", "/dados/scan.tsv")
 ESTADO_DIR = os.environ.get("ESTADO_DIR", "/estado")
@@ -33,6 +34,15 @@ LEITURAS_PARA_ALERTAR = int(os.environ.get("LEITURAS_PARA_ALERTAR", "3"))
 INTERVALO = int(os.environ.get("INTERVALO_SEG", "30"))
 PORTA_PAINEL = int(os.environ.get("PORTA_PAINEL", "8080"))
 
+# O coletor grava tudo em UTC; a conversao acontece so na exibicao. Assim os
+# dados ja gravados continuam validos e trocar de fuso e so mudar o TZ.
+_TZ = os.environ.get("TZ", "America/Fortaleza")
+try:
+    FUSO = ZoneInfo(_TZ)
+except Exception:  # imagem sem tzdata: melhor mostrar UTC do que quebrar
+    FUSO, _TZ = timezone.utc, "UTC"
+FUSO_NOME = _TZ.split("/")[-1].replace("_", " ")
+
 API = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
 _ultimo = {"scan": None, "alertas": []}
 
@@ -46,6 +56,25 @@ def agora():
 
 def esc(t):
     return str(t).replace("&", "&amp;").replace("<", "&lt;").replace(">", "&gt;")
+
+
+def hora_local(iso, segundos=False):
+    """Formata um timestamp UTC do coletor no fuso configurado.
+
+    Nao da para cortar a string: em Fortaleza (UTC-3) a virada de dia muda
+    tambem a data — 02:53Z do dia 21 e 23:53 do dia 20.
+    """
+    if not iso:
+        return ""
+    try:
+        dt = datetime.fromisoformat(iso.replace("Z", "+00:00"))
+    except ValueError:
+        return iso[:16].replace("T", " ")
+    if dt.tzinfo is None:
+        dt = dt.replace(tzinfo=timezone.utc)
+    return dt.astimezone(FUSO).strftime(
+        "%Y-%m-%d %H:%M:%S" if segundos else "%Y-%m-%d %H:%M"
+    )
 
 
 def esc_attr(t):
@@ -236,7 +265,7 @@ def processar(scan, estado):
                 "🔔 <b>Aparelho novo na sua rede</b>\n"
                 f"MAC: <code>{esc(mac)}</code>{esc(privado)}\n"
                 f"IP: <code>{esc(scan['dispositivos'][mac])}</code>\n"
-                f"Visto em: {esc(visto_em[:19].replace('T', ' '))} UTC\n"
+                f"Visto em: {esc(hora_local(visto_em, True))}\n"
                 "Se não for seu, troque a senha do WiFi."
             )
 
@@ -289,7 +318,7 @@ def verificar_coletor(scan, estado):
         estado["coletor_parado"] = True
         return [
             "🛑 <b>Coletor parado</b>\nA última varredura foi às "
-            f"{esc(scan['timestamp'][:19].replace('T', ' '))} UTC. "
+            f"{esc(hora_local(scan['timestamp'], True))}. "
             "O Mac pode estar dormindo ou fora da rede."
         ]
     if not atrasado and parado:
@@ -343,7 +372,7 @@ th.asc::after{content:" ↑";color:#8ab4f8}
 th.desc::after{content:" ↓";color:#8ab4f8}
 .rodape{margin-top:2rem;color:#8b93a7;font-size:.8rem;line-height:1.6}
 </style></head><body>
-<h1>Sentinela</h1><div class="sub">Rede __REDE__.0/24 · última varredura __QUANDO__ UTC</div>
+<h1>Sentinela</h1><div class="sub">Rede __REDE__.0/24 · última varredura __QUANDO__</div>
 <div class="cards">__CARDS__</div>
 __APLICAR__
 <table><thead><tr><th data-ord="nome">Aparelho</th><th data-ord="ip">IP</th>
@@ -551,8 +580,8 @@ def render():
             f"<tr><td>{rotulo} {' '.join(tags)}</td>"
             f"<td><code>{esc(ativos.get(mac, r.get('ip', '—')))}</code></td>"
             f"<td><code>{esc(mac)}</code></td>"
-            f"<td>{esc(r.get('primeiro_visto', '')[:16].replace('T', ' '))}</td>"
-            f"<td>{esc(r.get('ultimo_visto', '')[:16].replace('T', ' '))}</td></tr>"
+            f"<td>{esc(hora_local(r.get('primeiro_visto', '')))}</td>"
+            f"<td>{esc(hora_local(r.get('ultimo_visto', '')))}</td></tr>"
         )
 
     # Quantos aparelhos ainda sem nome tem uma sugestao esperando.
@@ -580,7 +609,8 @@ def render():
 
     return (PAGINA
             .replace("__REDE__", esc(REDE))
-            .replace("__QUANDO__", esc(scan["timestamp"][:19].replace("T", " ")))
+            .replace("__QUANDO__",
+                     esc(f'{hora_local(scan["timestamp"], True)} ({FUSO_NOME})'))
             .replace("__APLICAR__", aplicar)
             .replace("__CARDS__", cards)
             .replace("__LINHAS__", "".join(linhas))

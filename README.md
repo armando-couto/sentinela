@@ -75,7 +75,11 @@ no `.env` (com backup em `.env.bak`) e manda uma mensagem de teste para confirma
 > - **Procurar o bot pelo nome pode abrir o bot de outra pessoa.** Use o link
 >   direto `https://t.me/<usuario-do-seu-bot>`, que o script imprime para você.
 
-### 2. Confira a rede
+### 2. Confira a rede e o fuso
+
+Os horários do painel e dos alertas usam o `TZ` do `.env`, já em
+`America/Fortaleza`. O coletor grava sempre em UTC e a conversão acontece só na
+exibição, então trocar de fuso não invalida o histórico já coletado.
 
 O `REDE=192.168.1` no `.env` já está certo para esta rede. Se mudar de rede,
 descubra a faixa com `route get 1.1.1.1`.
