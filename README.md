@@ -156,6 +156,62 @@ Estado do coletor:
 launchctl list | grep sentinela
 ```
 
+## Problemas comuns
+
+### `error getting credentials` / `keychain cannot be accessed`
+
+```
+failed to solve: error getting credentials - err: exit status 1,
+out: `keychain cannot be accessed because the current session does not allow user interaction`
+```
+
+Acontece ao rodar `docker compose up` por SSH num Mac. As imagens usadas aqui são
+**públicas** e não precisam de credencial, mas o Docker consulta o chaveiro antes
+de puxar e, sem sessão gráfica, não consegue destravá-lo.
+
+Solução que não mexe em credencial nenhuma (vale para a sessão atual):
+
+```bash
+security -v unlock-keychain ~/Library/Keychains/login.keychain-db
+```
+
+Se a máquina **não** puxa imagens privadas, dá para resolver de vez removendo o
+helper de credencial — mas aí será preciso refazer `docker login` nos registries
+privados (ECR, por exemplo):
+
+```bash
+cp ~/.docker/config.json ~/.docker/config.json.bak && python3 -c "
+import json, pathlib
+p = pathlib.Path.home() / '.docker/config.json'
+c = json.loads(p.read_text())
+c.pop('credsStore', None)
+c.get('auths', {}).pop('https://index.docker.io/v1/', None)
+p.write_text(json.dumps(c, indent=2))
+print('credsStore removido; backup em config.json.bak')"
+```
+
+### O coletor não inicia numa máquina acessada por SSH
+
+O launchd tem domínios diferentes: `gui/` exige sessão gráfica ativa e `user/`
+funciona sem console. O `instalar.sh` tenta o `gui/` e cai para o `user/`
+automaticamente — ele imprime qual domínio usou. Para conferir depois:
+
+```bash
+launchctl print "user/$(id -u)/com.sentinela.coletor" | head -20
+```
+
+### Instalando em outra máquina
+
+O `REDE` do `.env` precisa bater com a rede daquela máquina. Confira com:
+
+```bash
+route get 1.1.1.1 | grep -E "interface|gateway"
+```
+
+Se o gateway for `192.168.1.1`, `REDE=192.168.1` está certo. E lembre que o
+inventário (`dados/vigia/conhecidos.json`) é por máquina: a primeira execução
+numa máquina nova refaz a linha de base do zero.
+
 ## Limitações que você deve saber
 
 - **MacBook dorme.** Com o Mac suspenso ou fora de casa, o coletor para e você

@@ -39,10 +39,18 @@ cat >"$PLIST" <<PLISTEOF
 </plist>
 PLISTEOF
 
+# O dominio gui/ exige sessao grafica ativa. Num Mac mini acessado so por SSH
+# ele nao existe, entao caimos para o dominio user/, que funciona sem console.
 # bootout antes de bootstrap para que reinstalar sempre funcione.
-launchctl bootout "gui/$(id -u)/$LABEL" 2>/dev/null || true
-launchctl bootstrap "gui/$(id -u)" "$PLIST"
-launchctl kickstart -k "gui/$(id -u)/$LABEL"
+DOMINIO="gui/$(id -u)"
+launchctl bootout "$DOMINIO/$LABEL" 2>/dev/null || true
+if ! launchctl bootstrap "$DOMINIO" "$PLIST" 2>/dev/null; then
+    DOMINIO="user/$(id -u)"
+    launchctl bootout "$DOMINIO/$LABEL" 2>/dev/null || true
+    launchctl bootstrap "$DOMINIO" "$PLIST"
+fi
+launchctl kickstart -k "$DOMINIO/$LABEL"
+echo "Agente carregado no dominio $DOMINIO."
 
 echo "Coletor instalado para a rede ${REDE}.0/24."
 echo "Aguardando a primeira varredura (leva uns 20s)..."
