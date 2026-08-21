@@ -144,9 +144,11 @@ Leva cerca de um minuto e cruza duas fontes:
 - **Base OUI do IEEE** — os 3 primeiros bytes do MAC identificam o fabricante.
   Cobre o resto, principalmente IoT barato que não fala mDNS.
 
-As sugestões viram **botões azuis** ao lado dos aparelhos sem nome no painel: um
-clique aceita e salva. O nome fica editável depois, então `Tuya Smart` vira
-`Lâmpada da sala` quando você descobrir qual é qual.
+No painel, a sugestão aparece **dentro do campo vazio**, em azul itálico — é um
+palpite, ainda não um nome salvo. Um botão acima da tabela aceita **todas de uma
+vez**; aparelhos que você já nomeou nunca são sobrescritos. O nome continua
+editável, então `Tuya Smart` vira `Lâmpada da sala` quando você descobrir qual é
+qual.
 
 A consulta é **toda local** — a base do IEEE é baixada uma vez para
 `dados/oui.csv` (3,8 MB, renovada a cada 30 dias) e nenhum MAC seu sai da rede.

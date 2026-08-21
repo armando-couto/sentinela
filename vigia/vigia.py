@@ -154,6 +154,26 @@ def nome_de(mac, estado):
     return apelidos.get(mac) or estado["dispositivos"].get(mac, {}).get("apelido") or ""
 
 
+def aplicar_sugestoes():
+    """Nomeia de uma vez todos os aparelhos que ainda nao tem nome.
+
+    Nunca sobrescreve um nome existente: quem voce ja nomeou fica intocado.
+    """
+    sug = ler_sugestoes()
+    apelidos = carregar_json(APELIDOS, {})
+    aplicados = 0
+    for mac, nome in sug.items():
+        if not apelidos.get(mac):
+            apelidos[mac] = " ".join(str(nome).split())[:60]
+            aplicados += 1
+    if aplicados:
+        tmp = APELIDOS + ".tmp"
+        with open(tmp, "w") as f:
+            json.dump(apelidos, f, indent=2, ensure_ascii=False, sort_keys=True)
+        os.replace(tmp, APELIDOS)
+    return aplicados
+
+
 def salvar_apelido(mac, nome):
     """Grava o apelido de um aparelho; nome vazio remove o apelido.
 
@@ -309,11 +329,14 @@ color:#e6e8ee;font:inherit;padding:.25rem .4rem;width:13rem;transition:border-co
 input.nome:hover{border-color:#262b36}
 input.nome:focus{border-color:#4a5568;background:#181b22;outline:none}
 input.nome::placeholder{color:#fbbf24}
+input.nome.tem-sug::placeholder{color:#8ab4f8;font-style:italic}
 input.nome.salvo{border-color:#4ade80}
 input.nome.falhou{border-color:#f87171}
-button.sug{font:inherit;font-size:.75rem;background:#1e2530;border:1px dashed #3a4657;
-color:#8ab4f8;border-radius:6px;padding:.15rem .5rem;cursor:pointer;margin-left:.25rem}
-button.sug:hover{background:#26303d;border-style:solid}
+button.aplicar{font:inherit;font-size:.8rem;background:#1e2530;
+border:1px solid #3a4657;color:#8ab4f8;border-radius:8px;padding:.45rem .8rem;
+cursor:pointer;margin-bottom:1rem}
+button.aplicar:hover{background:#26303d}
+button.aplicar:disabled{opacity:.5;cursor:default}
 th[data-ord]{cursor:pointer;user-select:none}
 th[data-ord]:hover{color:#e6e8ee}
 th.asc::after{content:" ↑";color:#8ab4f8}
@@ -322,6 +345,7 @@ th.desc::after{content:" ↓";color:#8ab4f8}
 </style></head><body>
 <h1>Sentinela</h1><div class="sub">Rede __REDE__.0/24 · última varredura __QUANDO__ UTC</div>
 <div class="cards">__CARDS__</div>
+__APLICAR__
 <table><thead><tr><th data-ord="nome">Aparelho</th><th data-ord="ip">IP</th>
 <th data-ord="texto">MAC</th><th data-ord="texto">Primeiro visto</th>
 <th data-ord="texto">Último visto</th></tr></thead><tbody>__LINHAS__</tbody></table>
@@ -346,15 +370,20 @@ th.desc::after{content:" ↓";color:#8ab4f8}
   document.addEventListener('change', function (e) {
     if (e.target.classList.contains('nome')) salvar(e.target);
   });
-  document.addEventListener('click', function (e) {
-    if (!e.target.classList.contains('sug')) return;
-    var b = e.target;
-    var inp = document.querySelector('input.nome[data-mac="' + b.dataset.mac + '"]');
-    if (!inp) return;
-    inp.value = b.dataset.nome;
-    salvar(inp);
-    b.remove();
-  });
+  var botao = document.getElementById('aplicar');
+  if (botao) {
+    botao.addEventListener('click', function () {
+      botao.disabled = true;
+      botao.textContent = 'Aplicando...';
+      fetch('/aplicar-sugestoes', { method: 'POST' })
+        .then(function (r) { return r.json(); })
+        .then(function () { location.reload(); })
+        .catch(function () {
+          botao.disabled = false;
+          botao.textContent = 'Falhou — tentar de novo';
+        });
+    });
+  }
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Enter' && e.target.classList.contains('nome')) e.target.blur();
   });
@@ -504,17 +533,16 @@ def render():
     )
     for mac, r in registros:
         nome = apelidos.get(mac) or r.get("apelido") or ""
+        # Aparelho sem nome mostra a sugestao como texto do campo vazio. Fica
+        # em azul italico para deixar claro que e um palpite, nao um nome dado.
+        sugestao = "" if nome else sugestoes.get(mac, "")
         rotulo = (
-            f'<input class="nome" data-mac="{esc_attr(mac)}" '
-            f'value="{esc_attr(nome)}" placeholder="sem nome" '
+            f'<input class="nome{" tem-sug" if sugestao else ""}" '
+            f'data-mac="{esc_attr(mac)}" value="{esc_attr(nome)}" '
+            f'placeholder="{esc_attr(sugestao or "sem nome")}" '
             f'maxlength="60" spellcheck="false">'
         )
         tags = []
-        if not nome and (s := sugestoes.get(mac)):
-            tags.append(
-                f'<button class="sug" data-mac="{esc_attr(mac)}" '
-                f'data-nome="{esc_attr(s)}">+ {esc(s)}</button>'
-            )
         if mac in ativos:
             tags.append('<span class="tag" style="color:#4ade80">ativo</span>')
         if r.get("privado"):
@@ -527,12 +555,25 @@ def render():
             f"<td>{esc(r.get('ultimo_visto', '')[:16].replace('T', ' '))}</td></tr>"
         )
 
+    # Quantos aparelhos ainda sem nome tem uma sugestao esperando.
+    # Conta exatamente o que aplicar_sugestoes() vai fazer, inclusive sugestoes
+    # de aparelhos ainda fora do inventario (mDNS acha impressora dormindo, que
+    # nao aparece na tabela ARP) — senao o botao prometeria um numero e faria outro.
+    pendentes = sum(1 for m in sugestoes if not apelidos.get(m))
+    aplicar = (
+        f'<button class="aplicar" id="aplicar">Aplicar {pendentes} '
+        f'{"sugestão" if pendentes == 1 else "sugestões"} aos aparelhos sem nome'
+        f'</button>'
+    ) if pendentes else ""
+
     rodape = (
         "Clique num cabeçalho da tabela para ordenar por aquela coluna. "
         "Clique no nome de um aparelho para renomeá-lo: salva sozinho ao sair "
         "do campo ou apertar Enter, e a borda pisca verde confirmando. Deixe em "
-        "branco para voltar a “sem nome”. Os botoes azuis sao sugestoes: um "
-        "clique aceita. Para gera-las, rode <code>./scripts/sugerir-nomes.sh</code>. "
+        "branco para voltar a “sem nome”. O texto azul em itálico é uma "
+        "sugestão, ainda não salva: use o botão acima da tabela para aceitar "
+        "todas de uma vez. Para gerá-las, rode "
+        "<code>./scripts/sugerir-nomes.sh</code>. "
         "Aparelhos com <b>MAC privado</b> usam endereço aleatório do iOS/Android — "
         "eles podem reaparecer como novos se o aparelho rotacionar o endereço."
     )
@@ -540,6 +581,7 @@ def render():
     return (PAGINA
             .replace("__REDE__", esc(REDE))
             .replace("__QUANDO__", esc(scan["timestamp"][:19].replace("T", " ")))
+            .replace("__APLICAR__", aplicar)
             .replace("__CARDS__", cards)
             .replace("__LINHAS__", "".join(linhas))
             .replace("__RODAPE__", rodape))
@@ -555,6 +597,14 @@ class Painel(http.server.BaseHTTPRequestHandler):
         self.wfile.write(corpo)
 
     def do_POST(self):
+        if self.path == "/aplicar-sugestoes":
+            corpo = json.dumps({"ok": True, "aplicados": aplicar_sugestoes()}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(corpo)))
+            self.end_headers()
+            self.wfile.write(corpo)
+            return
         if self.path != "/apelido":
             self.send_error(404)
             return
