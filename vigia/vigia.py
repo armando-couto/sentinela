@@ -273,11 +273,39 @@ background:#262b36;color:#8b93a7}
 </body></html>"""
 
 
+AGUARDANDO = """<!doctype html><html lang="pt-BR"><head>
+<meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
+<meta http-equiv="refresh" content="15"><title>Sentinela</title><style>
+body{font-family:-apple-system,system-ui,sans-serif;background:#0f1115;color:#e6e8ee;
+margin:0;padding:2rem;line-height:1.6}
+h1{font-size:1.4rem;margin:0 0 .5rem}
+p{color:#8b93a7;max-width:46rem}
+pre{background:#181b22;border:1px solid #262b36;border-radius:8px;padding:1rem;
+overflow-x:auto;color:#e6e8ee;font-size:.85rem}
+code{font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+b{color:#e6e8ee}
+</style></head><body>
+<h1>Aguardando a primeira varredura</h1>
+<p>O container est&aacute; no ar, mas ainda n&atilde;o existe nenhuma varredura para
+mostrar. O <b>coletor roda fora do Docker</b>, direto no macOS &mdash; de dentro de
+um container a interface de rede do Mac n&atilde;o existe. Se voc&ecirc; s&oacute;
+rodou <code>docker compose up</code>, falta instalar o coletor:</p>
+<pre>cd ~/sentinela
+./coletor/instalar.sh $(route get 1.1.1.1 | awk '/gateway:/{split($2,a,"."); print a[1]"."a[2]"."a[3]}')</pre>
+<p>O comando acima detecta a faixa da sua rede sozinho. Para conferir se o agente
+ficou registrado:</p>
+<pre>launchctl list | grep sentinela</pre>
+<p>Esta p&aacute;gina recarrega sozinha a cada 15 segundos.</p>
+</body></html>"""
+
+
 def render():
     scan = _ultimo["scan"]
     if not scan:
-        return "<html><body style='font-family:sans-serif;padding:2rem'>"\
-               "Aguardando a primeira varredura do coletor…</body></html>"
+        # Sem scan.tsv o container nao tem o que mostrar. O erro quase sempre e
+        # o coletor nativo nao ter sido instalado, entao explicamos o que fazer
+        # em vez de so dizer "aguardando".
+        return AGUARDANDO
 
     estado = carregar_json(CONHECIDOS, {"dispositivos": {}})
     apelidos = carregar_json(APELIDOS, {})
