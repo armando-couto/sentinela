@@ -165,6 +165,25 @@ desligue o aparelho na tomada e veja qual sai do painel na próxima varredura.
 tipicamente Sonoff ou projetos DIY), além da TV LG, do Nintendo, da impressora e
 do roteador. Os 4 restantes usam MAC privado — são celulares.
 
+## Alerta na aba do navegador
+
+Quando um aparelho desconhecido entra na rede, o painel avisa sem você precisar
+estar olhando para ele:
+
+- o **favicon fica vermelho** e o título da aba vira `🔴 (2) Sentinela`, então dá
+  para deixar a aba aberta ao fundo e perceber pelo canto do olho;
+- a linha do aparelho fica destacada em vermelho com a etiqueta **NOVO**;
+- aparece um botão no topo com a contagem.
+
+Para apagar o alerta, use o botão **marcar como visto** — ou simplesmente **dê um
+nome ao aparelho**, que já conta como reconhecê-lo.
+
+Só conta como novo o que apareceu **depois** do inventário inicial: os aparelhos
+que já estavam na rede quando você instalou nunca disparam o alerta.
+
+Com muitos aparelhos, ordene por **Primeiro visto** (decrescente) para trazer o
+recém-chegado para o topo da tabela.
+
 ## Ajuste dos alertas
 
 Os limites no `.env` são comparados contra a latência **mínima**, não a média. Foi

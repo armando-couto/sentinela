@@ -6,6 +6,7 @@ quando um aparelho desconhecido entra na rede ou quando a rede fica congestionad
 Também serve um painel web simples com o inventário.
 """
 
+import base64
 import http.server
 import json
 import os
@@ -45,6 +46,25 @@ FUSO_NOME = _TZ.split("/")[-1].replace("_", " ")
 
 API = f"https://api.telegram.org/bot{TOKEN}/sendMessage"
 _ultimo = {"scan": None, "alertas": []}
+
+# O loop principal e o servidor web rodam em threads diferentes e os dois mexem
+# no inventario (o loop registra aparelhos novos; o painel marca como vistos).
+# Uma unica copia em memoria protegida por lock evita que um sobrescreva o outro.
+TRAVA = threading.Lock()
+_estado = {"inicializado": False, "dispositivos": {}, "congestao": {}}
+
+
+def _svg_favicon(fundo, borda):
+    svg = (
+        '<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 32 32">'
+        f'<circle cx="16" cy="16" r="12" fill="{fundo}" '
+        f'stroke="{borda}" stroke-width="6"/></svg>'
+    )
+    return "data:image/svg+xml;base64," + base64.b64encode(svg.encode()).decode()
+
+
+FAVICON_OK = _svg_favicon("#0f1115", "#4ade80")
+FAVICON_ALERTA = _svg_favicon("#ef4444", "#fca5a5")
 
 
 # --------------------------------------------------------------------------- #
@@ -203,6 +223,14 @@ def aplicar_sugestoes():
     return aplicados
 
 
+def marcar_vistos():
+    """Apaga o destaque de 'novo' de todos os aparelhos."""
+    with TRAVA:
+        for reg in _estado["dispositivos"].values():
+            reg.pop("novo", None)
+        salvar_estado(_estado)
+
+
 def salvar_apelido(mac, nome):
     """Grava o apelido de um aparelho; nome vazio remove o apelido.
 
@@ -222,6 +250,11 @@ def salvar_apelido(mac, nome):
     with open(tmp, "w") as f:
         json.dump(apelidos, f, indent=2, ensure_ascii=False, sort_keys=True)
     os.replace(tmp, APELIDOS)  # troca atomica
+    # Dar nome a um aparelho ja e reconhece-lo: nao faz sentido seguir piscando
+    # alerta para algo que voce acabou de identificar.
+    with TRAVA:
+        if (reg := _estado["dispositivos"].get(mac)) and reg.pop("novo", None):
+            salvar_estado(_estado)
     return True
 
 
@@ -260,6 +293,7 @@ def processar(scan, estado):
         )
     else:
         for mac in novos:
+            conhecidos[mac]["novo"] = True  # acende o alerta na aba do navegador
             privado = " (endereço WiFi privado)" if mac_privado(mac) else ""
             alertas.append(
                 "🔔 <b>Aparelho novo na sua rede</b>\n"
@@ -332,7 +366,7 @@ def verificar_coletor(scan, estado):
 # --------------------------------------------------------------------------- #
 PAGINA = """<!doctype html><html lang="pt-BR"><head>
 <meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">
-<title>Sentinela</title><style>
+<title>__TITULO__</title><link rel="icon" href="__FAVICON__"><style>
 :root{color-scheme:light dark}
 body{font-family:-apple-system,system-ui,sans-serif;margin:0;padding:2rem;
 background:#0f1115;color:#e6e8ee}
@@ -366,6 +400,11 @@ border:1px solid #3a4657;color:#8ab4f8;border-radius:8px;padding:.45rem .8rem;
 cursor:pointer;margin-bottom:1rem}
 button.aplicar:hover{background:#26303d}
 button.aplicar:disabled{opacity:.5;cursor:default}
+button.aplicar.alerta{border-color:#ef4444;color:#fca5a5;background:#2a1618}
+button.aplicar.alerta:hover{background:#3a1d20}
+tr.novo{background:#2a1618}
+tr.novo td:first-child{box-shadow:inset 3px 0 0 #ef4444}
+.tag.novo{background:#ef4444;color:#fff;font-weight:600}
 th[data-ord]{cursor:pointer;user-select:none}
 th[data-ord]:hover{color:#e6e8ee}
 th.asc::after{content:" ↑";color:#8ab4f8}
@@ -374,6 +413,7 @@ th.desc::after{content:" ↓";color:#8ab4f8}
 </style></head><body>
 <h1>Sentinela</h1><div class="sub">Rede __REDE__.0/24 · última varredura __QUANDO__</div>
 <div class="cards">__CARDS__</div>
+__AVISO__
 __APLICAR__
 <table><thead><tr><th data-ord="nome">Aparelho</th><th data-ord="ip">IP</th>
 <th data-ord="texto">MAC</th><th data-ord="texto">Primeiro visto</th>
@@ -399,6 +439,16 @@ __APLICAR__
   document.addEventListener('change', function (e) {
     if (e.target.classList.contains('nome')) salvar(e.target);
   });
+  var vistos = document.getElementById('vistos');
+  if (vistos) {
+    vistos.addEventListener('click', function () {
+      vistos.disabled = true;
+      fetch('/marcar-vistos', { method: 'POST' })
+        .then(function () { location.reload(); })
+        .catch(function () { vistos.disabled = false; });
+    });
+  }
+
   var botao = document.getElementById('aplicar');
   if (botao) {
     botao.addEventListener('click', function () {
@@ -524,7 +574,9 @@ def render():
         # em vez de so dizer "aguardando".
         return AGUARDANDO
 
-    estado = carregar_json(CONHECIDOS, {"dispositivos": {}})
+    with TRAVA:  # copia para montar a pagina sem segurar o lock durante o render
+        estado = {"dispositivos": {m: dict(r)
+                                   for m, r in _estado["dispositivos"].items()}}
     apelidos = carregar_json(APELIDOS, {})
     sugestoes = ler_sugestoes()
     ativos = scan["dispositivos"]
@@ -572,12 +624,15 @@ def render():
             f'maxlength="60" spellcheck="false">'
         )
         tags = []
+        if r.get("novo"):
+            tags.append('<span class="tag novo">NOVO</span>')
         if mac in ativos:
             tags.append('<span class="tag" style="color:#4ade80">ativo</span>')
         if r.get("privado"):
             tags.append('<span class="tag">MAC privado</span>')
         linhas.append(
-            f"<tr><td>{rotulo} {' '.join(tags)}</td>"
+            ('<tr class="novo">' if r.get("novo") else "<tr>")
+            + f"<td>{rotulo} {' '.join(tags)}</td>"
             f"<td><code>{esc(ativos.get(mac, r.get('ip', '—')))}</code></td>"
             f"<td><code>{esc(mac)}</code></td>"
             f"<td>{esc(hora_local(r.get('primeiro_visto', '')))}</td>"
@@ -589,6 +644,16 @@ def render():
     # de aparelhos ainda fora do inventario (mDNS acha impressora dormindo, que
     # nao aparece na tabela ARP) — senao o botao prometeria um numero e faria outro.
     pendentes = sum(1 for m in sugestoes if not apelidos.get(m))
+    # Aparelhos que apareceram depois da linha de base e que voce ainda nao viu.
+    novos = sum(1 for r in estado["dispositivos"].values() if r.get("novo"))
+    titulo = f"\U0001F534 ({novos}) Sentinela" if novos else "Sentinela"
+    favicon = FAVICON_ALERTA if novos else FAVICON_OK
+    plural = "" if novos == 1 else "s"
+    aviso = (
+        f'<button class="aplicar alerta" id="vistos">\U0001F534 {novos} '
+        f'aparelho{plural} novo{plural} na rede — marcar como visto{plural}</button>'
+    ) if novos else ""
+
     aplicar = (
         f'<button class="aplicar" id="aplicar">Aplicar {pendentes} '
         f'{"sugestão" if pendentes == 1 else "sugestões"} aos aparelhos sem nome'
@@ -611,6 +676,9 @@ def render():
             .replace("__REDE__", esc(REDE))
             .replace("__QUANDO__",
                      esc(f'{hora_local(scan["timestamp"], True)} ({FUSO_NOME})'))
+            .replace("__AVISO__", aviso)
+            .replace("__TITULO__", titulo)
+            .replace("__FAVICON__", favicon)
             .replace("__APLICAR__", aplicar)
             .replace("__CARDS__", cards)
             .replace("__LINHAS__", "".join(linhas))
@@ -627,6 +695,15 @@ class Painel(http.server.BaseHTTPRequestHandler):
         self.wfile.write(corpo)
 
     def do_POST(self):
+        if self.path == "/marcar-vistos":
+            marcar_vistos()
+            corpo = json.dumps({"ok": True}).encode()
+            self.send_response(200)
+            self.send_header("Content-Type", "application/json")
+            self.send_header("Content-Length", str(len(corpo)))
+            self.end_headers()
+            self.wfile.write(corpo)
+            return
         if self.path == "/aplicar-sugestoes":
             corpo = json.dumps({"ok": True, "aplicados": aplicar_sugestoes()}).encode()
             self.send_response(200)
@@ -673,11 +750,9 @@ def main():
     threading.Thread(target=servir_painel, daemon=True).start()
     print(f"painel em http://localhost:{PORTA_PAINEL}")
 
-    estado = carregar_json(
-        CONHECIDOS, {"inicializado": False, "dispositivos": {}, "congestao": {}}
-    )
-    estado.setdefault("congestao", {})
-    estado.setdefault("dispositivos", {})
+    _estado.update(carregar_json(CONHECIDOS, _estado))
+    _estado.setdefault("congestao", {})
+    _estado.setdefault("dispositivos", {})
     ultimo_timestamp = None
 
     while True:
@@ -686,9 +761,14 @@ def main():
             _ultimo["scan"] = scan
             if scan["timestamp"] != ultimo_timestamp:
                 ultimo_timestamp = scan["timestamp"]
-                for alerta in processar(scan, estado) + verificar_coletor(scan, estado):
+                # Coleta os alertas com o lock e envia fora dele: enviar() faz
+                # rede e prenderia o painel por ate 15s por mensagem.
+                with TRAVA:
+                    alertas = (processar(scan, _estado)
+                               + verificar_coletor(scan, _estado))
+                    salvar_estado(_estado)
+                for alerta in alertas:
                     enviar(alerta)
-                salvar_estado(estado)
         time.sleep(INTERVALO)
 
 
