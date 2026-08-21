@@ -121,8 +121,38 @@ comum — dá para editar na mão se preferir:
 }
 ```
 
-Para descobrir de quem é um MAC, procure o fabricante pelos 3 primeiros bytes num
-site de consulta OUI, ou desligue o aparelho suspeito e veja qual sumiu do painel.
+#### Sugestões automáticas de nome
+
+Com dezenas de aparelhos de IoT, descobrir o que é cada MAC na mão é inviável.
+Rode:
+
+```bash
+./scripts/sugerir-nomes.sh
+```
+
+Leva cerca de um minuto e cruza duas fontes:
+
+- **mDNS/Bonjour** — muitos aparelhos anunciam o próprio nome na rede. É a melhor
+  fonte, porque vem do aparelho: nesta rede ele achou a TV
+  (`[LG] webOS TV UQ8050PSB`), a impressora (`EPSON L120 Series`), três
+  `SpotifyConnect` e um `HIKVISION`.
+- **Base OUI do IEEE** — os 3 primeiros bytes do MAC identificam o fabricante.
+  Cobre o resto, principalmente IoT barato que não fala mDNS.
+
+As sugestões viram **botões azuis** ao lado dos aparelhos sem nome no painel: um
+clique aceita e salva. O nome fica editável depois, então `Tuya Smart` vira
+`Lâmpada da sala` quando você descobrir qual é qual.
+
+A consulta é **toda local** — a base do IEEE é baixada uma vez para
+`dados/oui.csv` (3,8 MB, renovada a cada 30 dias) e nenhum MAC seu sai da rede.
+
+Rode de novo quando adicionar aparelhos. Para os que continuarem genéricos,
+desligue o aparelho na tomada e veja qual sai do painel na próxima varredura.
+
+**O que esta rede tem hoje**, pelo fabricante: 16 Tuya Smart (tomadas e lâmpadas),
+7 Intelbras (câmeras/alarme), 4 Amazon (Echo), 3 Espressif (ESP32/ESP8266,
+tipicamente Sonoff ou projetos DIY), além da TV LG, do Nintendo, da impressora e
+do roteador. Os 4 restantes usam MAC privado — são celulares.
 
 ## Ajuste dos alertas
 

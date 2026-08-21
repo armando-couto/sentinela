@@ -21,6 +21,7 @@ SCAN = os.environ.get("SCAN_ARQUIVO", "/dados/scan.tsv")
 ESTADO_DIR = os.environ.get("ESTADO_DIR", "/estado")
 CONHECIDOS = os.path.join(ESTADO_DIR, "conhecidos.json")
 APELIDOS = os.path.join(ESTADO_DIR, "apelidos.json")
+SUGESTOES = os.environ.get("SUGESTOES_ARQUIVO", "/dados/sugestoes.tsv")
 
 TOKEN = os.environ.get("TELEGRAM_BOT_TOKEN", "")
 CHAT_ID = os.environ.get("TELEGRAM_CHAT_ID", "")
@@ -117,6 +118,20 @@ def ler_scan():
                 continue
             scan["dispositivos"][mac] = ip
     return scan if "timestamp" in scan else None
+
+
+def ler_sugestoes():
+    """Sugestoes de nome geradas por scripts/sugerir-nomes.sh (mDNS + OUI)."""
+    sug = {}
+    try:
+        with open(SUGESTOES) as f:
+            for linha in f:
+                campos = linha.rstrip("\n").split("\t")
+                if len(campos) >= 2 and (mac := normalizar_mac(campos[0])):
+                    sug[mac] = campos[1]
+    except FileNotFoundError:
+        pass
+    return sug
 
 
 def carregar_json(caminho, padrao):
@@ -296,6 +311,9 @@ input.nome:focus{border-color:#4a5568;background:#181b22;outline:none}
 input.nome::placeholder{color:#fbbf24}
 input.nome.salvo{border-color:#4ade80}
 input.nome.falhou{border-color:#f87171}
+button.sug{font:inherit;font-size:.75rem;background:#1e2530;border:1px dashed #3a4657;
+color:#8ab4f8;border-radius:6px;padding:.15rem .5rem;cursor:pointer;margin-left:.25rem}
+button.sug:hover{background:#26303d;border-style:solid}
 .rodape{margin-top:2rem;color:#8b93a7;font-size:.8rem;line-height:1.6}
 </style></head><body>
 <h1>Sentinela</h1><div class="sub">Rede __REDE__.0/24 · última varredura __QUANDO__ UTC</div>
@@ -322,6 +340,15 @@ input.nome.falhou{border-color:#f87171}
   }
   document.addEventListener('change', function (e) {
     if (e.target.classList.contains('nome')) salvar(e.target);
+  });
+  document.addEventListener('click', function (e) {
+    if (!e.target.classList.contains('sug')) return;
+    var b = e.target;
+    var inp = document.querySelector('input.nome[data-mac="' + b.dataset.mac + '"]');
+    if (!inp) return;
+    inp.value = b.dataset.nome;
+    salvar(inp);
+    b.remove();
   });
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Enter' && e.target.classList.contains('nome')) e.target.blur();
@@ -373,6 +400,7 @@ def render():
 
     estado = carregar_json(CONHECIDOS, {"dispositivos": {}})
     apelidos = carregar_json(APELIDOS, {})
+    sugestoes = ler_sugestoes()
     ativos = scan["dispositivos"]
 
     def card(rotulo, valor, media, limite):
@@ -414,6 +442,11 @@ def render():
             f'maxlength="60" spellcheck="false">'
         )
         tags = []
+        if not nome and (s := sugestoes.get(mac)):
+            tags.append(
+                f'<button class="sug" data-mac="{esc_attr(mac)}" '
+                f'data-nome="{esc_attr(s)}">+ {esc(s)}</button>'
+            )
         if mac in ativos:
             tags.append('<span class="tag" style="color:#4ade80">ativo</span>')
         if r.get("privado"):
@@ -429,7 +462,8 @@ def render():
     rodape = (
         "Clique no nome de um aparelho para renomeá-lo: salva sozinho ao sair "
         "do campo ou apertar Enter, e a borda pisca verde confirmando. Deixe em "
-        "branco para voltar a “sem nome”. "
+        "branco para voltar a “sem nome”. Os botoes azuis sao sugestoes: um "
+        "clique aceita. Para gera-las, rode <code>./scripts/sugerir-nomes.sh</code>. "
         "Aparelhos com <b>MAC privado</b> usam endereço aleatório do iOS/Android — "
         "eles podem reaparecer como novos se o aparelho rotacionar o endereço."
     )
