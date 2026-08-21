@@ -107,6 +107,11 @@ Painel: **http://localhost:8080**
 Esse é o passo que faz o sistema valer a pena: aparelho sem nome no painel é
 aparelho que você não sabe o que é.
 
+**Clique num cabeçalho da tabela para ordenar** por aquela coluna; clicar de
+novo inverte. A ordem escolhida fica guardada e sobrevive à recarga automática
+do painel. O IP é ordenado como número, então `.9` vem antes de `.107`, e os
+aparelhos sem nome vão para o fim quando você ordena por nome.
+
 **Clique no nome direto no painel e digite.** Ele salva sozinho quando você sai
 do campo ou aperta Enter, e a borda pisca verde confirmando. Para tirar um nome,
 apague o texto e saia do campo.

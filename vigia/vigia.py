@@ -314,12 +314,17 @@ input.nome.falhou{border-color:#f87171}
 button.sug{font:inherit;font-size:.75rem;background:#1e2530;border:1px dashed #3a4657;
 color:#8ab4f8;border-radius:6px;padding:.15rem .5rem;cursor:pointer;margin-left:.25rem}
 button.sug:hover{background:#26303d;border-style:solid}
+th[data-ord]{cursor:pointer;user-select:none}
+th[data-ord]:hover{color:#e6e8ee}
+th.asc::after{content:" ↑";color:#8ab4f8}
+th.desc::after{content:" ↓";color:#8ab4f8}
 .rodape{margin-top:2rem;color:#8b93a7;font-size:.8rem;line-height:1.6}
 </style></head><body>
 <h1>Sentinela</h1><div class="sub">Rede __REDE__.0/24 · última varredura __QUANDO__ UTC</div>
 <div class="cards">__CARDS__</div>
-<table><thead><tr><th>Aparelho</th><th>IP</th><th>MAC</th>
-<th>Primeiro visto</th><th>Último visto</th></tr></thead><tbody>__LINHAS__</tbody></table>
+<table><thead><tr><th data-ord="nome">Aparelho</th><th data-ord="ip">IP</th>
+<th data-ord="texto">MAC</th><th data-ord="texto">Primeiro visto</th>
+<th data-ord="texto">Último visto</th></tr></thead><tbody>__LINHAS__</tbody></table>
 <div class="rodape">__RODAPE__</div>
 <script>
 (function () {
@@ -353,6 +358,69 @@ button.sug:hover{background:#26303d;border-style:solid}
   document.addEventListener('keydown', function (e) {
     if (e.key === 'Enter' && e.target.classList.contains('nome')) e.target.blur();
   });
+  // --- ordenacao por coluna ------------------------------------------------
+  var CHAVE = 'sentinela.ordem';
+
+  function valor(tr, tipo, idx) {
+    var td = tr.children[idx];
+    if (!td) return '';
+    if (tipo === 'nome') {
+      var inp = td.querySelector('input.nome');
+      // Lemos o value do campo, nao o texto da celula: o nome mora num input.
+      // Sem nome vai para o fim, senao a lista comeca com dezenas de vazios.
+      return (inp ? inp.value.trim().toLowerCase() : '') || '\uffff';
+    }
+    var txt = td.textContent.trim();
+    if (tipo === 'ip') {
+      var p = txt.split('.');
+      // Zero a esquerda para o texto ordenar como numero: sem isso .107 vem
+      // antes de .9.
+      if (p.length !== 4) return '\uffff';
+      return p.map(function (n) { return ('00' + n).slice(-3); }).join('.');
+    }
+    return txt.toLowerCase();
+  }
+
+  function marcar(idx, dir) {
+    document.querySelectorAll('thead th').forEach(function (th) {
+      th.classList.remove('asc', 'desc');
+    });
+    var th = document.querySelectorAll('thead th')[idx];
+    if (th) th.classList.add(dir === 1 ? 'asc' : 'desc');
+  }
+
+  function ordenar(idx, tipo, dir) {
+    var tb = document.querySelector('tbody');
+    if (!tb) return;
+    Array.prototype.slice.call(tb.children)
+      .sort(function (a, b) {
+        var va = valor(a, tipo, idx), vb = valor(b, tipo, idx);
+        return va < vb ? -dir : va > vb ? dir : 0;
+      })
+      .forEach(function (tr) { tb.appendChild(tr); });
+    marcar(idx, dir);
+  }
+
+  function guardada() {
+    try { return JSON.parse(localStorage.getItem(CHAVE)); } catch (e) { return null; }
+  }
+
+  document.querySelectorAll('th[data-ord]').forEach(function (th) {
+    th.addEventListener('click', function () {
+      var idx = Array.prototype.indexOf.call(th.parentNode.children, th);
+      var atual = guardada();
+      var dir = (atual && atual.idx === idx && atual.dir === 1) ? -1 : 1;
+      var ordem = { idx: idx, tipo: th.dataset.ord, dir: dir };
+      try { localStorage.setItem(CHAVE, JSON.stringify(ordem)); } catch (e) {}
+      ordenar(idx, ordem.tipo, dir);
+    });
+  });
+
+  // Reaplica a ordem escolhida depois da recarga automatica, senao ela se
+  // perderia a cada 30 segundos.
+  var inicial = guardada();
+  if (inicial) ordenar(inicial.idx, inicial.tipo, inicial.dir);
+
   // Recarrega sozinho, mas nunca enquanto voce esta digitando um nome.
   setInterval(function () {
     var a = document.activeElement;
@@ -460,6 +528,7 @@ def render():
         )
 
     rodape = (
+        "Clique num cabeçalho da tabela para ordenar por aquela coluna. "
         "Clique no nome de um aparelho para renomeá-lo: salva sozinho ao sair "
         "do campo ou apertar Enter, e a borda pisca verde confirmando. Deixe em "
         "branco para voltar a “sem nome”. Os botoes azuis sao sugestoes: um "
